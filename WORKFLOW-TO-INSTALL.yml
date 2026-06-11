@@ -1,0 +1,82 @@
+name: Publish to npm
+
+# Auto-publishes the package to npm whenever a git tag of the form `vX.Y.Z`
+# is pushed. The tag's `vX.Y.Z` must match the `version` field in
+# package.json — the workflow checks this before publishing so a stale tag
+# does not silently re-publish an old version.
+#
+# Setup (one-time, by repo owner):
+#   1. Create an npm account at https://www.npmjs.com/signup
+#      Username MUST be `maxwellm34` (lowercase) to match the @maxwellm34
+#      package scope. Enable 2FA in account settings.
+#   2. Create an "Automation" type access token at
+#      https://www.npmjs.com/settings/maxwellm34/tokens/new
+#      ("Automation" tokens bypass the 2FA prompt for CI publishing.)
+#   3. On this repo: Settings → Secrets and variables → Actions → New
+#      repository secret. Name: NPM_TOKEN. Value: the token from step 2.
+#
+# Releasing a new version:
+#   npm version patch       # or minor, or major — bumps package.json + tags
+#   git push --follow-tags  # workflow fires, publishes to npm
+#
+# That is the entire release flow once the secret is in place.
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Dry run (publish --dry-run, no actual upload)'
+        type: boolean
+        default: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write  # for npm provenance — links the publish to this workflow run
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Install
+        run: npm ci
+
+      - name: Verify tag matches package.json version
+        if: github.event_name == 'push'
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          PKG_VERSION=$(node -p "require('./package.json').version")
+          if [ "$TAG_VERSION" != "$PKG_VERSION" ]; then
+            echo "::error::Tag '$GITHUB_REF_NAME' does not match package.json version 'v$PKG_VERSION'. Refusing to publish."
+            exit 1
+          fi
+          echo "Tag and package.json agree on version $PKG_VERSION."
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
+      - name: Publish (dry run)
+        if: github.event_name == 'workflow_dispatch' && inputs.dry_run
+        run: npm publish --dry-run --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+      - name: Publish to npm
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run)
+        run: npm publish --access public --provenance
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
